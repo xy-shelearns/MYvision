@@ -263,7 +263,7 @@ function nav(){
   const link = (h, label, icon) => `<a href="#${h}" class="${(v||"today") === h.split("/")[0] && (!h.includes("/") || id === h.split("/")[1]) ? "on" : ""}">${icon}<span>${esc(label)}</span></a>`;
   const icon = i => `<span class="th">${i}</span>`;
   $("#side").innerHTML = "<small>My space</small>" +
-    [["today","Home","🏠"],["profile","Profile and goals","✨"],["todo","Tasks","✅"],["library","Library","📚"],["wrapped","Wrapped","📊"],["archive","Archive","🗂️"],["settings","Settings","🎨"]].map(([r,l,i]) => link(r, l, icon(i))).join("") +
+    [["today","Home","🏠"],["profile","Profile and goals","✨"],["todo","Tasks","✅"],["library","Library","📚"],["gallery","Gallery","📷"],["wrapped","Wrapped","📊"],["archive","Archive","🗂️"],["settings","Settings","🎨"]].map(([r,l,i]) => link(r, l, icon(i))).join("") +
     "<small>My tabs</small>" + pages().filter(p => !p.parent).map(p => link("page/" + p.id, p.name, thumb(p))).join("") +
     `<button id="newtab">+ New tab</button><small id="sync">${esc(syncState)}</small>`;
   $("#newtab").onclick = () => { const n = prompt("Tab name"); if(n?.trim()) go("page/" + addPage(n.trim()).id); };
@@ -275,7 +275,7 @@ function render(){
   applyTheme(); nav();
   const [v, a] = location.hash.slice(1).split("/");
   const m = $("#main"); m.onclick = m.oninput = m.onchange = m.onkeydown = null;
-  ({page: pageView, wrapped: wrappedView, archive: archiveView, settings: settingsView, today: todayView, todo: todoView, library: libraryView,  profile: profileView}[v] || todayView)(m, a);
+  ({page: pageView, wrapped: wrappedView, archive: archiveView, settings: settingsView, today: todayView, todo: todoView, library: libraryView, gallery: galleryView,  profile: profileView}[v] || todayView)(m, a);
   if(v === "settings") wallSettings(m);
   wallpaper();
   loadFonts();
@@ -829,42 +829,19 @@ async function boot(){
   sb = window.supabase.createClient(cfg.url, cfg.key);
   const {data} = await sb.auth.getSession();
   if(data.session){ user = data.session.user; return start(); }
-  welcome();
-}
-function welcome(){
-  const big = 'style="width:100%;padding:14px;margin-bottom:12px"';
-  gate(`<h1 style="text-align:center;margin-top:18vh">My Vision</h1><p class="mute" style="text-align:center">Your goals, your pages, your year.</p>
-    <button class="pri" id="toUp" ${big}>Sign up</button><button id="toIn" ${big}>Log in</button>`);
-  $("#toUp").onclick = () => authScreen(true);
-  $("#toIn").onclick = () => authScreen(false);
-}
-function authScreen(signup, note = "", email = ""){
-  const field = 'style="width:100%;margin-bottom:12px"';
-  gate(`<h1>${signup ? "Create your account" : "Welcome back"}</h1><form id="f">
-    <input id="e" type="email" autocomplete="username" placeholder="Email" value="${esc(email)}" ${field} required>
-    <input id="pw" type="password" autocomplete="${signup ? "new-password" : "current-password"}" placeholder="${signup ? "Choose a password (8+ characters)" : "Password"}" ${signup ? 'minlength="8"' : ""} ${field} required>
-    ${signup ? `<input id="pw2" type="password" autocomplete="new-password" placeholder="Type the password again" ${field} required>` : ""}
-    <button class="pri">${signup ? "Sign up" : "Log in"}</button></form>
-    <p id="err" class="mute" role="alert">${esc(note)}</p>
-    <p><button id="swap">${signup ? "I already have an account" : "Create an account"}</button></p>
-    <p><button id="back">← Back</button></p>
-    ${SUPABASE_URL ? "" : `<button id="reset">Change connection</button>`}`);
-  $("#back").onclick = welcome;
-  const say = t => { $("#err").textContent = t; };
-  $("#swap").onclick = () => authScreen(!signup, "", $("#e").value);
-  $("#f").onsubmit = async ev => {
-    ev.preventDefault();
-    const address = $("#e").value.trim(), password = $("#pw").value;
-    if(signup && password !== $("#pw2").value) return say("The two passwords don't match.");
-    const button = $("#f button"); button.disabled = true; say("One moment…");
-    const {data, error} = signup
-      ? await sb.auth.signUp({email: address, password, options: {emailRedirectTo: location.origin + location.pathname}})
-      : await sb.auth.signInWithPassword({email: address, password});
-    button.disabled = false;
-    if(error) return say(error.message);
-    if(!data.session) return authScreen(false, "Check your email and tap the confirmation link, then log in. Already have an account? Just log in.", address);
-    user = data.session.user; start();
-  };
+  gate(`<h1>Welcome back</h1><form id="f"><input id="e" type="email" autocomplete="username" placeholder="Email" style="width:100%" required><br><br><input id="pw" type="password" autocomplete="current-password" placeholder="Password" style="width:100%" required><br><br><button class="pri">Log in</button> <button type="button" id="signup">Sign up</button></form><p class="mute">New here? Type your email and choose a password, then press Sign up.</p><p id="err" class="mute"></p>${SUPABASE_URL ? "" : `<button id="reset">Change connection</button>`}`);
+  $("#f").onsubmit = async e => { e.preventDefault();
+    const {data, error} = await sb.auth.signInWithPassword({email: $("#e").value.trim(), password: $("#pw").value});
+    if(error) return $("#err").textContent = error.message;
+    user = data.user; start(); };
+  $("#signup").onclick = async () => {
+    const email = $("#e").value.trim(), password = $("#pw").value;
+    if(!email || password.length < 8) return $("#err").textContent = "Enter your email and a password of at least 8 characters.";
+    $("#err").textContent = "Creating your account…";
+    const {data, error} = await sb.auth.signUp({email, password, options: {emailRedirectTo: location.origin + location.pathname}});
+    if(error) return $("#err").textContent = error.message;
+    if(!data.session) return $("#err").textContent = "Check your email to confirm your account, then log in.";
+    user = data.user; start(); };
   if($("#reset")) $("#reset").onclick = () => { try { localStorage.removeItem("cfg"); } catch {} location.reload(); };
 }
 async function start(){
