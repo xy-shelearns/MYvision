@@ -138,14 +138,30 @@ function embed(url){
   return `<a class="card row" href="${esc(u.href)}" target="_blank" rel="noopener">🔗 ${esc(h + p)}</a>`;
 }
 const FONTS = [["Default",""],["Classic","Georgia,serif"],["Modern","Arial,sans-serif"],["Elegant","'Palatino Linotype',Palatino,serif"],["Handwritten","'Segoe Print','Bradley Hand',cursive"],["Typewriter","'Courier New',monospace"]];
+FONTS.push(["Times New Roman","'Times New Roman',serif"],["Arial","Arial,sans-serif"],["Calibri","Calibri,Carlito,sans-serif"],["Verdana","Verdana,sans-serif"],["Comic Sans","'Comic Sans MS',cursive"]);
+const MORE = "Lora,Merriweather,Playfair Display,Cormorant Garamond,EB Garamond,Libre Baskerville,Cinzel,Roboto,Open Sans,Montserrat,Poppins,Nunito,Quicksand,Raleway,Oswald,Bebas Neue,Dancing Script,Great Vibes,Pacifico,Sacramento,Parisienne,Caveat,Kalam,Indie Flower,Shadows Into Light,Patrick Hand,Gochi Hand,Comic Neue,Bangers,Luckiest Guy,Chewy,Fredoka,Bubblegum Sans,Lobster,Press Start 2P,VT323,Pixelify Sans,Silkscreen,DotGothic16,Creepster,Monoton,Special Elite,Courier Prime,Amiri".split(",");
+const gf = (name, extra = "") => { const href = "https://fonts.googleapis.com/css2?family=" + encodeURIComponent(name) + extra;
+  if(![...document.querySelectorAll("link")].some(l => l.getAttribute("href") === href)){ const l = document.createElement("link"); l.rel = "stylesheet"; l.href = href; document.head.append(l); } };
+function loadFonts(){
+  get("fonts", []).forEach(n => { if(!MORE.includes(n)) return; gf(n); if(!FONTS.some(f => f[0] === n)) FONTS.push([n, `'${n}',sans-serif`]); });
+}
+function fontLibrary(done){
+  const d = document.createElement("dialog"), have = () => get("fonts", []);
+  const draw = () => { d.innerHTML = `<h3>More fonts</h3><div style="max-height:55vh;overflow:auto">${MORE.map(n => `<div class="row" style="margin:6px 0"><span class="grow" style="font-family:'${n}';font-size:22px">${n}</span><button data-f="${n}" ${have().includes(n) ? "disabled" : ""}>${have().includes(n) ? "Added ✓" : "⬇ Download"}</button></div>`).join("")}</div><button data-close>Done</button>`; };
+  MORE.forEach(n => gf(n, "&text=" + encodeURIComponent(n)));
+  d.onclick = e => { const n = e.target.dataset.f; if(n){ put("fonts", [...have(), n]); loadFonts(); draw(); } if("close" in e.target.dataset) d.close(); };
+  d.onclose = () => { d.remove(); done(); };
+  draw(); document.body.append(d); d.showModal();
+}
 const hex = v => /^#[0-9a-f]{6}$/i.test(v) ? v : "";
 function css(t = {}){
   return [hex(t.color) && `color:${t.color}`, hex(t.bg) && `background:${t.bg}`, FONTS[t.font]?.[1] && `font-family:${FONTS[t.font][1]}`,
     +t.size && `font-size:${+t.size}px`, t.bold && "font-weight:700", t.italic && "font-style:italic", t.underline && "text-decoration:underline"].filter(Boolean).map(r => r + "!important").join(";");
 }
 function styleForm(box, value, change, marks){
+  loadFonts();
   const t = {...value};
-  box.innerHTML = `<p><label>Font <select data-k="font">${FONTS.map((f,i) => `<option value="${i}" ${+t.font === i ? "selected" : ""}>${f[0]}</option>`).join("")}</select></label></p>
+  box.innerHTML = `<p><label>Font <select data-k="font">${FONTS.map((f,i) => `<option value="${i}" ${+t.font === i ? "selected" : ""}>${f[0]}</option>`).join("")}</select></label> <button type="button" data-more>More fonts…</button></p>
     <p><label>Size <input type="number" data-k="size" min="10" max="72" placeholder="auto" value="${+t.size || ""}"></label></p>
     ${[["color","Text colour"],["bg","Background / highlight colour"]].map(([k,l]) => `<p><label>${l} <input type="color" data-k="${k}" value="${hex(t[k]) || (k === "bg" ? "#fff3a3" : "#a83279")}"></label> <input data-k="${k}" size="8" placeholder="#a83279" value="${hex(t[k])}" aria-label="Code for ${l}"></p>`).join("")}
     ${marks ? [["bold","Bold"],["italic","Italic"],["underline","Underline"]].map(([k,l]) => `<label><input type="checkbox" data-k="${k}" ${t[k] ? "checked" : ""}> ${l}</label> `).join("") : ""}
@@ -154,6 +170,7 @@ function styleForm(box, value, change, marks){
     t[k] = el.type === "checkbox" ? el.checked : el.value;
     if((k === "color" || k === "bg") && hex(el.value)) box.querySelectorAll(`[data-k=${k}]`).forEach(o => { if(o !== el) o.value = el.value; });
     change({...t}); };
+  box.querySelector("[data-more]").onclick = () => fontLibrary(() => styleForm(box, t, change, marks));
   box.querySelector("[data-reset]").onclick = () => { change({}); styleForm(box, {}, change, marks); };
 }
 function styleDialog(value, change){
@@ -244,18 +261,12 @@ $("#main").addEventListener("click", () => document.body.classList.remove("open"
 function nav(){
   const [v, id] = location.hash.slice(1).split("/");
   const link = (h, label, icon) => `<a href="#${h}" class="${(v||"today") === h.split("/")[0] && (!h.includes("/") || id === h.split("/")[1]) ? "on" : ""}">${icon}<span>${esc(label)}</span></a>`;
-  const tabs = g => pages().filter(p => !p.parent && (p.group || "other") === g).map(p => link("page/" + p.id, p.name, thumb(p))).join("");
   const icon = i => `<span class="th">${i}</span>`;
-  $("#side").innerHTML = link("today","Today",icon("☀️")) + link("profile","Profile and goals",icon("✨")) +
-    "<small>My work</small>" + link("wrapped","Wrapped",icon("📊")) + tabs("work") +
-    "<small>My dreams</small>" + link("vision","Vision board",icon("🖼️")) + tabs("dreams") +
-    (tabs("care") ? "<small>Self care</small>" + tabs("care") : "") +
-    (tabs("other") ? "<small>My tabs</small>" + tabs("other") : "") +
-    "<small>My space</small>" + link("archive","Archive",icon("🗂️")) + link("todo","Tasks",icon("✅")) + link("gallery","Gallery",icon("📷")) + link("library","Library",icon("📚")) + link("settings","Settings",icon("🎨")) +
+  $("#side").innerHTML = "<small>My space</small>" +
+    [["today","Home","🏠"],["profile","Profile and goals","✨"],["todo","Tasks","✅"],["library","Library","📚"],["wrapped","Wrapped","📊"],["archive","Archive","🗂️"],["settings","Settings","🎨"]].map(([r,l,i]) => link(r, l, icon(i))).join("") +
+    "<small>My tabs</small>" + pages().filter(p => !p.parent).map(p => link("page/" + p.id, p.name, thumb(p))).join("") +
     `<button id="newtab">+ New tab</button><small id="sync">${esc(syncState)}</small>`;
-  $("#newtab").onclick = () => { const n = prompt("Tab name"); if(!n?.trim()) return;
-    menu("Which section?", GROUPS.map(([l,g]) => [l, () => { const p = addPage(n.trim());
-      savePages(pages().map(x => x.id === p.id ? {...x, group: g} : x)); go("page/" + p.id); }])); };
+  $("#newtab").onclick = () => { const n = prompt("Tab name"); if(n?.trim()) go("page/" + addPage(n.trim()).id); };
 }
 const GROUPS = [["My work","work"],["My dreams","dreams"],["Self care","care"],["My tabs","other"]];
 
@@ -264,9 +275,10 @@ function render(){
   applyTheme(); nav();
   const [v, a] = location.hash.slice(1).split("/");
   const m = $("#main"); m.onclick = m.oninput = m.onchange = m.onkeydown = null;
-  ({page: pageView, wrapped: wrappedView, archive: archiveView, settings: settingsView, vision: visionView, today: todayView, todo: todoView, library: libraryView, gallery: galleryView, profile: profileView}[v] || todayView)(m, a);
+  ({page: pageView, wrapped: wrappedView, archive: archiveView, settings: settingsView, today: todayView, todo: todoView, library: libraryView,  profile: profileView}[v] || todayView)(m, a);
   if(v === "settings") wallSettings(m);
   wallpaper();
+  loadFonts();
   iconSize();
   titleStyle();
 }
@@ -303,28 +315,19 @@ const addTask = () => { put("tasks", [{id: uid(), title: "", text: "", date: now
 const dur = ms => { const s = Math.floor(ms / 1000); return [s / 3600, s / 60 % 60, s % 60].map(n => String(Math.floor(n)).padStart(2, "0")).join(":"); };
 const elapsed = r => r ? r.acc + (r.start ? Date.now() - r.start : 0) : 0;
 let tick;
+setInterval(() => document.querySelectorAll("[data-clock]").forEach(c => { if(+c.dataset.start) c.textContent = dur(elapsed({acc: +c.dataset.acc, start: +c.dataset.start})); }), 500);
 function todayView(m){
   m.oninput = m.onchange = null;
-  const d = new Date(), banner = src(get("todayBanner")), run = get("run", null), log = get("sessions", []);
-  const totals = {}; log.forEach(x => totals[x.task] = (totals[x.task] || 0) + x.ms);
-  m.innerHTML = `<header class="vhead" style="min-height:260px;justify-content:center;text-align:center;flex-direction:column;align-items:center;${banner ? `background-image:linear-gradient(#0003,#0006),url(${banner})` : ""}">
-      <h1>${esc(d.toLocaleDateString("en-GB", {weekday: "long", day: "numeric", month: "long"}))}</h1>
+  const banner = src(get("todayBanner"));
+  m.innerHTML = `<header class="vhead" style="min-height:260px;flex-direction:column;justify-content:center;align-items:center;text-align:center;${banner ? `background-image:linear-gradient(#0003,#0006),url(${banner})` : ""}">
+      <h1>${esc(now().toLocaleDateString("en-GB", {weekday: "long", day: "numeric", month: "long"}))}</h1>
       <div class="row"><button data-a="task">+ Add a task</button><button data-a="banner">Add a banner</button></div></header>
-    <h3>Instants <button data-a="shot" aria-label="Add a photo">+</button></h3>${shotGrid(instants().filter(i => i.date === day()))}
-    <h3>Timer</h3><div class="card"><input id="task" placeholder="What are you working on?" value="${esc(run?.task)}" ${run ? "disabled" : ""}>
-      <p id="clock" style="font-size:44px;text-align:center;margin:8px">${dur(elapsed(run))}</p>
-      <div class="row"><button data-a="start">${run?.start ? "Pause" : run ? "Resume" : "Start"}</button><button data-a="end" ${run ? "" : "disabled"}>End</button></div></div>
-    <h3>Total time per task</h3>${Object.entries(totals).map(([k,ms]) => `<div class="row card"><span class="grow">${esc(k)} · ${log.filter(x => x.task === k).length} session(s)</span><b>${dur(ms)}</b></div>`).join("") || `<p class="mute">No sessions yet.</p>`}`;
-  clearInterval(tick);
-  if(run?.start) tick = setInterval(() => { const c = $("#clock"), r = get("run", null); if(c && r) c.textContent = dur(elapsed(r)); else clearInterval(tick); }, 500);
-  m.onclick = e => { const a = e.target.closest("button")?.dataset.a; if(!a) return; const r = get("run", null);
-    if(a === "task") return addTask();
-    if(a === "shot") return addInstant();
-    if(a === "delshot") return delInstant(e);
-    if(a === "banner") return pickImage(1600, img => { put("todayBanner", img); render(); });
-    if(a === "start") put("run", r?.start ? {...r, acc: elapsed(r), start: null} : {task: r?.task || $("#task").value.trim() || "Untitled", acc: r?.acc || 0, start: Date.now()});
-    if(a === "end" && r){ put("sessions", [...get("sessions", []), {task: r.task, ms: elapsed(r), date: now().toISOString()}]); put("run", null); }
-    render(); };
+    <h3>Instants <button data-a="shot" aria-label="Add a photo">+</button></h3>${shotGrid(instants().filter(i => i.date === day()))}`;
+  m.onclick = e => { const a = e.target.closest("button")?.dataset.a;
+    if(a === "task") addTask();
+    if(a === "shot") addInstant();
+    if(a === "delshot") delInstant(e);
+    if(a === "banner") pickImage(1600, img => { put("todayBanner", img); render(); }); };
 }
 function todoView(m){
   m.onchange = null;
@@ -344,6 +347,9 @@ function todoView(m){
 
 /* ---------- instants + gallery ---------- */
 document.documentElement.lang = "en";
+document.head.insertAdjacentHTML("beforeend", `<style>.vhead,.banner{border-radius:24px!important;overflow:hidden}
+.vhead{display:flex;flex-wrap:wrap;gap:12px;padding:18px;align-items:flex-end;justify-content:space-between;color:#fff;background:linear-gradient(120deg,var(--accent),#2a1050) center/cover}
+.vhead h1{margin:0;color:inherit}#side small{margin-top:14px;display:block}</style>`);
 const day = () => ym(now()) + "-" + pad(now().getDate());
 const instants = () => get("instants", []);
 const media = i => { const d = get(i.media); if(!/^data:(image|video)\/[\w.+-]+;base64,[A-Za-z0-9+/=]+$/.test(d || "")) return "";
@@ -377,6 +383,30 @@ function galleryView(m){
   m.onclick = e => { const b = e.target.closest("button"); if(!b) return;
     if(b.dataset.a === "delshot") return delInstant(e);
     galYear = b.dataset.y || ""; render(); };
+}
+
+/* ---------- timer and goal blocks ---------- */
+function clockText(b){
+  if(b.start > Date.now()) return "Starts in " + Math.ceil((b.start - Date.now()) / 1000);
+  const ms = (+b.acc || 0) + (b.start ? Date.now() - b.start : 0);
+  if(!b.down) return dur(ms);
+  return ms >= b.secs * 1000 ? "Time’s up!" : dur(b.secs * 1000 - ms + 999);
+}
+setInterval(() => document.querySelectorAll(".tclock[data-start]:not([data-start=''])").forEach(e => {
+  e.textContent = clockText({start: +e.dataset.start, acc: +e.dataset.acc, down: !!e.dataset.secs, secs: +e.dataset.secs});
+}), 500);
+function addGoal(text, next, due){
+  const id = uid(), date = /^\d{4}-\d{2}-\d{2}$/.test(due || "");
+  put("goals", [...get("goals", []), {id, year: now().getFullYear(), text, next: [next, date ? "" : due].filter(Boolean).join(" · "), due: date ? due : "", done: false}]);
+  return id;
+}
+function goalDialog(done){
+  const d = document.createElement("dialog");
+  d.innerHTML = `<h3>New goal</h3><p><input data-g="text" placeholder="Goal"></p><p><input data-g="next" placeholder="Next step"></p><p><label>Deadline <input data-g="due" type="date"></label></p><button data-ok>Save</button> <button data-no>Cancel</button>`;
+  document.body.append(d); d.onclose = () => d.remove();
+  d.querySelector("[data-no]").onclick = () => d.close();
+  d.querySelector("[data-ok]").onclick = () => { const v = k => d.querySelector(`[data-g=${k}]`).value.trim(); if(!v("text")) return; const id = addGoal(v("text"), v("next"), v("due")); d.close(); done(id); };
+  d.showModal();
 }
 
 /* ---------- library ---------- */
@@ -460,7 +490,7 @@ function itemDialog(id){
 }
 
 /* ---------- block editor ---------- */
-const TYPES = [["Text","p"],["Heading","h"],["• Bullet point","bullet"],["☐ Checkbox","check"],["❝ Quote","quote"],["— Divider","divider"],["▦ Table","table"],["📄 Subpage","page"],["🖼️ Image or GIF","media"],["🔗 Video, music or link","embed"]];
+const TYPES = [["Text","p"],["Heading","h"],["• Bullet point","bullet"],["☐ Checkbox","check"],["❝ Quote","quote"],["— Divider","divider"],["▦ Table","table"],["📄 Subpage","page"],["⏱️ Timer","timer"],["🎯 Goal","goal"],["🖼️ Image or GIF","media"],["🔗 Video, music or link","embed"],["⏱️ Timer","timer"]];
 function pageView(m, pid){
   const page = pages().find(p => p.id === pid);
   if(!page) return go("profile");
@@ -468,7 +498,7 @@ function pageView(m, pid){
   const save = () => put("page:" + pid, blocks);
   const trail = []; for(let p = page; p?.parent;){ p = pages().find(x => x.id === p.parent); if(p) trail.unshift(p); }
   m.innerHTML = `<div class="crumb">${trail.map(p=>`<a href="#page/${p.id}">${esc(p.name)}</a> / `).join("")}</div>
-    <div class="row"><button id="icon" title="Change thumbnail">${thumb(page,"🖼️")}</button><input id="title" class="grow" value="${esc(page.name)}" style="font:600 24px Georgia,serif">${page.parent ? "" : `<select id="group" aria-label="Section">${GROUPS.map(([l,g]) => `<option value="${g}" ${(page.group || "other") === g ? "selected" : ""}>${l}</option>`).join("")}</select>`}<button id="del">Delete</button></div>
+    <div class="row"><button id="icon" title="Change thumbnail">${thumb(page,"🖼️")}</button><input id="title" class="grow" value="${esc(page.name)}" style="font:600 24px Georgia,serif"><button id="del">Delete</button></div>
     <p class="mute">Type / for commands, or tap + Add block.</p><div id="blocks"></div><button class="pri" id="add">+ Add block</button>`;
   const box = $("#blocks", m);
   const grow = t => { t.style.height = "auto"; t.style.height = t.scrollHeight + "px"; };
@@ -477,7 +507,17 @@ function pageView(m, pid){
       let body, lead = "";
       if(b.type === "divider") body = "<hr>";
       else if(b.type === "media") body = `<img src="${src(b.img)}" alt="" style="width:${+b.w || 100}%;border-radius:12px"><label class="row mute">Size <input type="range" min="20" max="100" value="${+b.w || 100}"></label>`;
+      else if(b.type === "timer") body = `<div class="card"><input class="ttask" value="${esc(b.task)}" placeholder="What are you working on?" style="width:100%">
+        <p class="tclock" data-start="${+b.start || ""}" data-acc="${+b.acc || 0}" data-secs="${b.down ? +b.secs : ""}" style="font-size:38px;margin:6px;text-align:center">${clockText(b)}</p>
+        <div class="row"><button class="tm" data-t="go">${b.start ? "Pause" : b.acc ? "Resume" : "Start"}</button><button class="tm" data-t="end">End</button><button class="tm" data-t="set">Set</button></div>
+        <small class="mute">${+b.lead ? b.lead + " s countdown · " : ""}${+b.secs ? "Duration " + dur(b.secs * 1000) + " · " : ""}Total: ${dur(get("sessions", []).filter(x => x.block === b.id).reduce((n,x) => n + x.ms, 0))}</small></div>`;
+      else if(b.type === "goal"){ const g = get("goals", []).find(g => g.id === b.goal);
+        body = g ? `<label class="card row"><input type="checkbox" class="gdone" ${g.done ? "checked" : ""}><span class="grow">🎯 <b>${esc(g.text)}</b><br><small>${esc([g.next, g.due].filter(Boolean).join(" · "))}</small></span></label>` : `<p class="mute">This goal was deleted.</p>`; }
       else if(b.type === "embed") body = linkView(b) + `<div><button class="ed">Edit appearance</button></div>`;
+      else if(b.type === "timer") body = `<div class="card"><input class="tname" value="${esc(b.name)}" placeholder="What are you working on?">
+        <p data-clock data-acc="${+b.acc || 0}" data-start="${+b.start || 0}" style="font-size:40px;text-align:center;margin:8px">${dur(elapsed(b))}</p>
+        <div class="row"><button class="tgo">${b.start ? "Pause" : b.acc ? "Resume" : "Start"}</button><button class="tend">End</button></div>
+        <small>${(b.log || []).length} session(s) · total ${dur((b.log || []).reduce((n,x) => n + x.ms, 0))}</small></div>`;
       else if(b.type === "page"){ const s = pages().find(p => p.id === b.page); body = s ? `<a class="card row" style="color:inherit;margin:4px 0" href="#page/${s.id}">${thumb(s)} <b>${esc(s.name)}</b></a>` : `<p class="mute">Deleted subpage</p>`; }
       else if(b.type === "table") body = `<div class="scroll"><table>${b.rows.map((r,y)=>`<tr>${r.map((c,x)=>`<td><input data-y="${y}" data-x="${x}" value="${esc(c)}"></td>`).join("")}</tr>`).join("")}</table></div><div class="row"><button data-t="r">+ row</button><button data-t="c">+ column</button><button data-t="-r">− row</button><button data-t="-c">− column</button></div>`;
       else {
@@ -485,13 +525,33 @@ function pageView(m, pid){
         if(b.type === "check") lead = `<input type="checkbox" ${b.done ? "checked" : ""}>`;
         body = `<textarea rows="1" style="${css(b.s)}" placeholder="Write, or type /">${esc(b.text)}</textarea>`;
       }
-      return `<div class="blk ${b.type} ${b.done ? "done" : ""}" data-i="${i}">${lead}<div class="body">${body}</div>${["page","table","divider","media","embed"].includes(b.type) ? "" : `<button class="aa" aria-label="Text style" title="Bold, italic, colour, font">Aa</button>`}<button class="dots" aria-label="Block options">⋯</button></div>`;
+      return `<div class="blk ${b.type} ${b.done ? "done" : ""}" data-i="${i}">${lead}<div class="body">${body}</div>${["page","table","divider","media","embed","timer"].includes(b.type) ? "" : `<button class="aa" aria-label="Text style" title="Bold, italic, colour, font">Aa</button>`}<button class="dots" aria-label="Block options">⋯</button></div>`;
     }).join("");
     box.querySelectorAll("textarea").forEach(grow);
     if(focus != null) box.children[focus]?.querySelector("textarea,td input")?.focus();
   }
+  function place(i, data){
+    blocks[i] = {id: uid(), ...data};
+    if(i === blocks.length - 1) blocks.push({id: uid(), type: "p", text: ""});
+    save(); draw();
+  }
+  function command(i, text){
+    const [name, x, y, z] = text.split(";").map(v => v.trim()), cmd = name.toLowerCase();
+    if(cmd === "/"){ blocks[i].text = ""; draw(); commands(i); }
+    else if(cmd === "/timer" || cmd === "/goal") setType(i, cmd.slice(1));
+    else if(cmd === "/settimer"){
+      const secs = (x || "").split(":").reduce((n, p) => n * 60 + (+p || 0), 0);
+      place(i, {type: "timer", secs, down: secs > 0, lead: /^(yes|oui)$/i.test(y) ? Math.max(0, parseInt(z, 10) || 0) : 0, task: "", acc: 0});
+    } else if(cmd === "/setgoal" && x) place(i, {type: "goal", goal: addGoal(x, "", y)});
+    else return false;
+    return true;
+  }
   function setType(i, type){
+    if(type === "timer") return place(i, {type: "timer", secs: 0, down: false, task: "", acc: 0});
+    if(type === "goal") return goalDialog(g => place(i, {type: "goal", goal: g}));
     const b = blocks[i];
+    if(type === "timer"){ const at = b.text ? i + 1 : i; blocks.splice(at, b.text ? 0 : 1, {id: uid(), type, name: "", acc: 0, start: null, log: []});
+      if(at === blocks.length - 1) blocks.push({id: uid(), type: "p", text: ""}); save(); return draw(); }
     if(type === "media" || type === "embed"){
       const add = extra => { const at = b.text ? i + 1 : i; blocks.splice(at, b.text ? 0 : 1, {id: uid(), type, ...extra});
         if(at === blocks.length - 1) blocks.push({id: uid(), type: "p", text: ""}); save(); draw(); };
@@ -515,22 +575,37 @@ function pageView(m, pid){
   box.oninput = e => {
     const t = e.target, i = idx(t), b = blocks[i];
     if(t.type === "checkbox"){ b.done = t.checked; b.doneAt = t.checked ? now().toISOString() : null; save(); t.closest(".blk").classList.toggle("done", t.checked); return; }
+    if(t.classList.contains("tname")){ b.name = t.value; return save(); }
+    if(t.classList.contains("gdone")){ put("goals", get("goals", []).map(g => g.id === b.goal ? {...g, done: t.checked, doneAt: t.checked ? now().toISOString() : null} : g)); return draw(); }
+    if(t.classList.contains("ttask")){ b.task = t.value; return save(); }
     if(t.type === "range"){ b.w = +t.value; t.closest(".blk").querySelector("img").style.width = b.w + "%"; return save(); }
     if(t.tagName === "INPUT"){ b.rows[t.dataset.y][t.dataset.x] = t.value; return save(); }
     const short = {"- ":"bullet","[] ":"check","> ":"quote","# ":"h","---":"divider"}[t.value];
     if(short){ b.text = ""; return setType(i, short); }
-    if(t.value.endsWith("/") && (t.value.length === 1 || /\s\/$/.test(t.value))){ b.text = t.value.slice(0,-1); t.value = b.text; save(); return commands(i); }
+    if(/\s\/$/.test(t.value) && !t.value.startsWith("/")){ b.text = t.value.slice(0,-1); t.value = b.text; save(); return commands(i); }
     b.text = t.value; grow(t); save();
   };
   box.onkeydown = e => {
     const t = e.target; if(t.tagName !== "TEXTAREA" || e.isComposing) return;
     const i = idx(t), b = blocks[i];
-    if(e.key === "Enter" && !e.shiftKey){ e.preventDefault(); insert(i + 1, ["bullet","check"].includes(b.type) ? b.type : "p"); }
+    const mark = (e.ctrlKey || e.metaKey) && {b: "bold", i: "italic", u: "underline"}[e.key.toLowerCase()];
+    if(mark){ e.preventDefault(); b.s = {...b.s, [mark]: !b.s?.[mark]}; save(); t.style.cssText = css(b.s); return; }
+    if(e.key === "Enter" && !e.shiftKey && t.value.startsWith("/") && command(i, t.value)) e.preventDefault();
+    else if(e.key === "Enter" && !e.shiftKey){ e.preventDefault(); insert(i + 1, ["bullet","check"].includes(b.type) ? b.type : "p"); }
     else if(e.key === "Backspace" && !t.value && blocks.length > 1){ e.preventDefault(); blocks.splice(i,1); save(); draw(Math.max(0,i-1)); }
   };
   box.onclick = e => {
     const btn = e.target.closest("button"); if(!btn) return;
+    if(btn.classList.contains("tm")){ const bl = blocks[btn.closest(".blk").dataset.i], ms = (bl.acc || 0) + (bl.start ? Math.max(0, Date.now() - bl.start) : 0), act = btn.dataset.t;
+      if(act === "go") Object.assign(bl, bl.start ? {acc: ms, start: null} : {start: Date.now() + (bl.acc ? 0 : (bl.lead || 0) * 1000)});
+      if(act === "end"){ if(ms) put("sessions", [...get("sessions", []), {task: bl.task || "Untitled", ms: bl.down ? Math.min(ms, bl.secs * 1000) : ms, date: now().toISOString(), block: bl.id}]); Object.assign(bl, {acc: 0, start: null}); }
+      if(act === "set"){ const v = prompt("Duration as hours:minutes:seconds", "0:25:0"); if(v === null) return; bl.secs = v.split(":").reduce((n,p) => n * 60 + (+p || 0), 0); bl.down = bl.secs > 0; bl.lead = confirm("Countdown before starting?\nOK = yes, Cancel = no") ? Math.max(0, parseInt(prompt("How many seconds?", "10"), 10) || 0) : 0; }
+      save(); return draw(); }
     if(btn.classList.contains("ed")){ const bl = blocks[btn.closest(".blk").dataset.i]; return linkDialog(bl, () => { save(); draw(); }); }
+    if(btn.classList.contains("tgo") || btn.classList.contains("tend")){ const bl = blocks[btn.closest(".blk").dataset.i];
+      if(btn.classList.contains("tgo")){ if(bl.start){ bl.acc = elapsed(bl); bl.start = null; } else bl.start = Date.now(); }
+      else { const ms = elapsed(bl); if(ms) bl.log = [...(bl.log || []), {ms, date: now().toISOString()}]; bl.acc = 0; bl.start = null; }
+      save(); return draw(); }
     if(btn.classList.contains("aa")){ const bl = blocks[btn.closest(".blk").dataset.i]; return styleDialog(bl.s, v => { bl.s = v; save(); draw(); }); }
     const i = idx(btn), b = blocks[i], op = btn.dataset.t;
     if(op){
@@ -542,8 +617,8 @@ function pageView(m, pid){
     }
     const move = d => { const j = i + d; if(j < 0 || j >= blocks.length) return; [blocks[i], blocks[j]] = [blocks[j], blocks[i]]; save(); draw(); };
     menu("Block", [
-      ...(["page","table","divider","media","embed"].includes(b.type) ? [] : [["Turn into…", () => commands(i)]]),
-      ...(["page","table","divider","media","embed"].includes(b.type) ? [] : [["🎨 Text style…", () => styleDialog(b.s, v => { b.s = v; save(); draw(); })]]),
+      ...(["page","table","divider","media","embed","timer"].includes(b.type) ? [] : [["Turn into…", () => commands(i)]]),
+      ...(["page","table","divider","media","embed","timer"].includes(b.type) ? [] : [["🎨 Text style…", () => styleDialog(b.s, v => { b.s = v; save(); draw(); })]]),
       ["Add below", () => insert(i+1)], ["Move up", () => move(-1)], ["Move down", () => move(1)],
       ["Delete", () => { if(b.type === "page" && pages().some(p=>p.id===b.page)){ if(!confirm("Delete cette sous-page et tout son contenu ?")) return; removePage(b.page); nav(); }
         blocks.splice(i,1); if(!blocks.length) blocks.push({id:uid(),type:"p",text:""}); save(); draw(); }]
