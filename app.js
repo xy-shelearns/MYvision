@@ -829,11 +829,42 @@ async function boot(){
   sb = window.supabase.createClient(cfg.url, cfg.key);
   const {data} = await sb.auth.getSession();
   if(data.session){ user = data.session.user; return start(); }
-  gate(`<h1>Welcome back</h1><form id="f"><input id="e" type="email" autocomplete="username" placeholder="Email" style="width:100%" required><br><br><input id="pw" type="password" autocomplete="current-password" placeholder="Password" style="width:100%" required><br><br><button class="pri">Log in</button></form><p id="err" class="mute"></p>${SUPABASE_URL ? "" : `<button id="reset">Change connection</button>`}`);
-  $("#f").onsubmit = async e => { e.preventDefault();
-    const {data, error} = await sb.auth.signInWithPassword({email: $("#e").value.trim(), password: $("#pw").value});
-    if(error) return $("#err").textContent = error.message;
-    user = data.user; start(); };
+  welcome();
+}
+function welcome(){
+  const big = 'style="width:100%;padding:14px;margin-bottom:12px"';
+  gate(`<h1 style="text-align:center;margin-top:18vh">My Vision</h1><p class="mute" style="text-align:center">Your goals, your pages, your year.</p>
+    <button class="pri" id="toUp" ${big}>Sign up</button><button id="toIn" ${big}>Log in</button>`);
+  $("#toUp").onclick = () => authScreen(true);
+  $("#toIn").onclick = () => authScreen(false);
+}
+function authScreen(signup, note = "", email = ""){
+  const field = 'style="width:100%;margin-bottom:12px"';
+  gate(`<h1>${signup ? "Create your account" : "Welcome back"}</h1><form id="f">
+    <input id="e" type="email" autocomplete="username" placeholder="Email" value="${esc(email)}" ${field} required>
+    <input id="pw" type="password" autocomplete="${signup ? "new-password" : "current-password"}" placeholder="${signup ? "Choose a password (8+ characters)" : "Password"}" ${signup ? 'minlength="8"' : ""} ${field} required>
+    ${signup ? `<input id="pw2" type="password" autocomplete="new-password" placeholder="Type the password again" ${field} required>` : ""}
+    <button class="pri">${signup ? "Sign up" : "Log in"}</button></form>
+    <p id="err" class="mute" role="alert">${esc(note)}</p>
+    <p><button id="swap">${signup ? "I already have an account" : "Create an account"}</button></p>
+    <p><button id="back">← Back</button></p>
+    ${SUPABASE_URL ? "" : `<button id="reset">Change connection</button>`}`);
+  $("#back").onclick = welcome;
+  const say = t => { $("#err").textContent = t; };
+  $("#swap").onclick = () => authScreen(!signup, "", $("#e").value);
+  $("#f").onsubmit = async ev => {
+    ev.preventDefault();
+    const address = $("#e").value.trim(), password = $("#pw").value;
+    if(signup && password !== $("#pw2").value) return say("The two passwords don't match.");
+    const button = $("#f button"); button.disabled = true; say("One moment…");
+    const {data, error} = signup
+      ? await sb.auth.signUp({email: address, password, options: {emailRedirectTo: location.origin + location.pathname}})
+      : await sb.auth.signInWithPassword({email: address, password});
+    button.disabled = false;
+    if(error) return say(error.message);
+    if(!data.session) return authScreen(false, "Check your email and tap the confirmation link, then log in. Already have an account? Just log in.", address);
+    user = data.session.user; start();
+  };
   if($("#reset")) $("#reset").onclick = () => { try { localStorage.removeItem("cfg"); } catch {} location.reload(); };
 }
 async function start(){
