@@ -37,7 +37,7 @@ async function push(){
   const sent = [...dirty].map(k => ({k, t: store[k].t}));
   const rows = sent.map(({k}) => ({user_id: user.id, key: k, value: store[k].v, updated_at: store[k].t}));
   const {error} = await sb.from("kv").upsert(rows);
-  if(error) return status("Not synced yet: " + error.message);
+  if(error) return status("Not synced yet : " + error.message);
   sent.forEach(({k,t}) => { if(store[k].t === t) dirty.delete(k); });
   saveLocal(); status("Synced");
 }
@@ -62,18 +62,138 @@ async function pull(){
 function pickImage(max, done){
   const i = document.createElement("input"); i.type = "file"; i.accept = "image/*";
   i.onchange = () => { const f = i.files[0]; if(!f) return;
-    const img = new Image(), url = URL.createObjectURL(f);
-    img.onload = () => {
-      const s = Math.min(1, max / Math.max(img.width, img.height)), c = document.createElement("canvas");
-      c.width = img.width * s; c.height = img.height * s;
-      const x = c.getContext("2d"); x.fillStyle = "#fff"; x.fillRect(0,0,c.width,c.height); x.drawImage(img,0,0,c.width,c.height);
-      URL.revokeObjectURL(url);
-      const id = "img:" + uid(); put(id, c.toDataURL("image/jpeg", .8)); done(id);
-    };
+    const keep = data => { const id = "img:" + uid(); put(id, data); done(id); };
+    const still = () => { const img = new Image(), url = URL.createObjectURL(f);
+    img.onload = () => { URL.revokeObjectURL(url); crop(img, max, keep); };
     img.onerror = () => alert("That image could not be read. Try a JPG or PNG.");
-    img.src = url;
-  };
+    img.src = url; };
+    f.slice(0, 200).text().then(head => {
+      if(f.type === "image/gif" || (f.type === "image/webp" && head.includes("ANIM"))){
+        if(f.size > 6e6) return alert("Animated file too large (6 MB max).");
+        const r = new FileReader(); r.onload = () => keep(r.result); r.readAsDataURL(f);
+      } else still();
+    }); };
   i.click();
+}
+function crop(img, max, keep){
+  const d = document.createElement("dialog");
+  d.innerHTML = `<p>Drag to position the image.</p><canvas style="max-width:100%;max-height:55vh;touch-action:none;cursor:move"></canvas>
+    <p><label>Format <select><option value="0">Original</option><option value="1">Square</option><option value="0.8">Portrait 4:5</option><option value="1.7778">Landscape 16:9</option><option value="3">Banner 3:1</option></select></label></p>
+    <p><label>Zoom <input type="range" min="1" max="4" step="0.01" value="1"></label></p><button data-ok>Confirm</button> <button data-no>Cancel</button>`;
+  document.body.append(d);
+  const c = d.querySelector("canvas"), x = c.getContext("2d"), sel = d.querySelector("select"), zoom = d.querySelector("input");
+  let cx = img.width / 2, cy = img.height / 2, last = null;
+  const view = () => { const r = +sel.value || img.width / img.height, w = Math.min(img.width, img.height * r) / zoom.value; return [w, w / r]; };
+  const draw = () => { const [w,h] = view(), k = Math.min(1, max / Math.max(w,h));
+    cx = Math.min(Math.max(cx, w/2), img.width - w/2); cy = Math.min(Math.max(cy, h/2), img.height - h/2);
+    c.width = w*k; c.height = h*k; x.fillStyle = "#fff"; x.fillRect(0,0,c.width,c.height); x.drawImage(img, cx-w/2, cy-h/2, w, h, 0, 0, c.width, c.height); };
+  c.onpointerdown = e => { last = e; c.setPointerCapture(e.pointerId); };
+  c.onpointermove = e => { if(!last) return; const k = view()[0] / c.clientWidth; cx -= (e.clientX - last.clientX)*k; cy -= (e.clientY - last.clientY)*k; last = e; draw(); };
+  c.onpointerup = () => last = null;
+  sel.onchange = zoom.oninput = draw;
+  d.onclose = () => d.remove();
+  d.querySelector("[data-no]").onclick = () => d.close();
+  d.querySelector("[data-ok]").onclick = () => { keep(c.toDataURL("image/jpeg", .8)); d.close(); };
+  draw(); d.showModal();
+}
+function linkView(b){
+  let u; try{ u = new URL(b.url); }catch{ return embed(b.url) || `<p class="mute">Invalid link.</p>`; }
+  if(u.protocol !== "https:") return `<p class="mute">The link must start with https://.</p>`;
+  const h = u.hostname.replace(/^(www|m)\./, ""), yt = h === "youtu.be" ? u.pathname.slice(1) : h === "youtube.com" ? u.searchParams.get("v") || u.pathname.match(/^\/(shorts|live)\/([\w-]+)/)?.[2] : "";
+  const mode = b.mode || "player", title = esc(b.title || h + u.pathname), color = hex(b.color) ? `color:${b.color}` : "";
+  const a = inner => `<a href="${esc(u.href)}" target="_blank" rel="noopener" style="${color}">${inner}</a>`;
+  if(mode === "text") return a("🔗 " + title);
+  const thumb = src(b.thumb) || (yt ? `https://img.youtube.com/vi/${encodeURIComponent(yt)}/hqdefault.jpg` : "");
+  if(mode === "card") return a(`${thumb ? `<img src="${esc(thumb)}" alt="" style="width:100%;max-height:220px;object-fit:cover;border-radius:12px">` : ""}<div><b>${title}</b><br><small>${esc(h)}</small></div>`);
+  const ig = h === "instagram.com" && u.pathname.match(/\/(p|reel|tv)\/([\w-]+)/);
+  const player = ig ? `<iframe src="https://www.instagram.com/${ig[1]}/${ig[2]}/embed" style="width:100%;max-width:420px;height:560px;border:0" loading="lazy"></iframe>` : embed(b.url);
+  return player + (b.title || ig ? `<div>${a(title)}</div>` : "");
+}
+function linkDialog(b, done){
+  const d = document.createElement("dialog");
+  d.innerHTML = `<p><label>Displayed title <input data-k="title" value="${esc(b.title)}"></label></p>
+    <p><label>Display <select data-k="mode">${[["player","Embedded player"],["card","Preview with thumbnail"],["text","Simple link"]].map(([v,l]) => `<option value="${v}" ${(b.mode || "player") === v ? "selected" : ""}>${l}</option>`).join("")}</select></label></p>
+    <p><label>Link colour <input type="color" data-k="color" value="${hex(b.color) || "#a83279"}"></label></p>
+    <button data-thumb>Choose thumbnail</button> <button data-ok>Done</button>`;
+  document.body.append(d); d.onclose = () => d.remove();
+  d.oninput = e => { const k = e.target.dataset.k; if(k){ b[k] = e.target.value; done(); } };
+  d.querySelector("[data-thumb]").onclick = () => { d.close(); pickImage(800, img => { b.thumb = img; b.mode = "card"; done(); }); };
+  d.querySelector("[data-ok]").onclick = () => d.close();
+  d.showModal();
+}
+function embed(url){
+  let u; try{ u = new URL(url); }catch{ return ""; }
+  if(u.protocol !== "https:") return "";
+  const h = u.hostname.replace(/^(www|m)\./, ""), p = u.pathname;
+  const frame = (link, height) => `<iframe src="${esc(link)}" style="width:100%;border:0;border-radius:12px;${height}" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" loading="lazy"></iframe>`;
+  const wide = "aspect-ratio:16/9";
+  const yt = h === "youtu.be" ? p.slice(1) : h === "youtube.com" ? u.searchParams.get("v") || p.match(/^\/(shorts|embed|live)\/([\w-]+)/)?.[2] : "";
+  if(yt) return frame("https://www.youtube.com/embed/" + encodeURIComponent(yt), wide);
+  if(h === "vimeo.com" && /^\/\d+/.test(p)) return frame("https://player.vimeo.com/video/" + p.match(/\d+/)[0], wide);
+  if(h === "open.spotify.com") return frame("https://open.spotify.com/embed" + p.replace(/^\/intl-\w+/, ""), "height:152px");
+  if(h === "soundcloud.com") return frame("https://w.soundcloud.com/player/?url=" + encodeURIComponent(url), "height:166px");
+  if(/\.(mp4|webm)$/i.test(p)) return `<video src="${esc(u.href)}" controls playsinline style="width:100%"></video>`;
+  if(/\.(mp3|m4a|wav|ogg)$/i.test(p)) return `<audio src="${esc(u.href)}" controls style="width:100%"></audio>`;
+  if(/\.(gif|jpe?g|png|webp)$/i.test(p)) return `<img src="${esc(u.href)}" alt="" style="max-width:100%">`;
+  return `<a class="card row" href="${esc(u.href)}" target="_blank" rel="noopener">🔗 ${esc(h + p)}</a>`;
+}
+const FONTS = [["Default",""],["Classic","Georgia,serif"],["Modern","Arial,sans-serif"],["Elegant","'Palatino Linotype',Palatino,serif"],["Handwritten","'Segoe Print','Bradley Hand',cursive"],["Typewriter","'Courier New',monospace"]];
+const hex = v => /^#[0-9a-f]{6}$/i.test(v) ? v : "";
+function css(t = {}){
+  return [hex(t.color) && `color:${t.color}`, hex(t.bg) && `background:${t.bg}`, FONTS[t.font]?.[1] && `font-family:${FONTS[t.font][1]}`,
+    +t.size && `font-size:${+t.size}px`, t.bold && "font-weight:700", t.italic && "font-style:italic", t.underline && "text-decoration:underline"].filter(Boolean).map(r => r + "!important").join(";");
+}
+function styleForm(box, value, change, marks){
+  const t = {...value};
+  box.innerHTML = `<p><label>Font <select data-k="font">${FONTS.map((f,i) => `<option value="${i}" ${+t.font === i ? "selected" : ""}>${f[0]}</option>`).join("")}</select></label></p>
+    <p><label>Size <input type="number" data-k="size" min="10" max="72" placeholder="auto" value="${+t.size || ""}"></label></p>
+    ${[["color","Text colour"],["bg","Background / highlight colour"]].map(([k,l]) => `<p><label>${l} <input type="color" data-k="${k}" value="${hex(t[k]) || (k === "bg" ? "#fff3a3" : "#a83279")}"></label> <input data-k="${k}" size="8" placeholder="#a83279" value="${hex(t[k])}" aria-label="Code for ${l}"></p>`).join("")}
+    ${marks ? [["bold","Bold"],["italic","Italic"],["underline","Underline"]].map(([k,l]) => `<label><input type="checkbox" data-k="${k}" ${t[k] ? "checked" : ""}> ${l}</label> `).join("") : ""}
+    <p><button data-reset>Reset</button></p>`;
+  box.oninput = e => { e.stopPropagation(); const el = e.target, k = el.dataset.k; if(!k) return;
+    t[k] = el.type === "checkbox" ? el.checked : el.value;
+    if((k === "color" || k === "bg") && hex(el.value)) box.querySelectorAll(`[data-k=${k}]`).forEach(o => { if(o !== el) o.value = el.value; });
+    change({...t}); };
+  box.querySelector("[data-reset]").onclick = () => { change({}); styleForm(box, {}, change, marks); };
+}
+function styleDialog(value, change){
+  const d = document.createElement("dialog"), body = document.createElement("div"), ok = document.createElement("button");
+  ok.textContent = "Done"; ok.onclick = () => d.close(); d.onclose = () => d.remove();
+  d.append(body, ok); document.body.append(d); styleForm(body, value, change, true); d.showModal();
+}
+function titleStyle(){
+  let e = document.getElementById("tstyle");
+  if(!e){ e = document.createElement("style"); e.id = "tstyle"; document.head.append(e); }
+  const r = css(get("titleStyle", {}));
+  e.textContent = r ? `main h1,main h2,main h3,#title{${r}}` : "";
+}
+function iconSize(){
+  let e = document.getElementById("isize");
+  if(!e){ e = document.createElement("style"); e.id = "isize"; document.head.append(e); }
+  const n = Math.min(64, Math.max(20, +get("iconSize", 34) || 34));
+  e.textContent = `#side .th{width:${n}px!important;height:${n}px!important;min-width:${n}px;font-size:${Math.round(n*.6)}px;display:inline-flex;align-items:center;justify-content:center;overflow:hidden;object-fit:cover}#side .th img{width:100%;height:100%;object-fit:cover}`;
+}
+function wallpaper(){
+  document.getElementById("wall")?.remove();
+  const w = get("wall"); if(!w) return;
+  const link = w.url || src(w.img); if(!link) return;
+  const e = document.createElement(/\.(mp4|webm)(\?|$)/i.test(link) ? "video" : "img");
+  e.id = "wall"; e.src = link; e.muted = e.autoplay = e.loop = e.playsInline = true;
+  e.style.cssText = "position:fixed;inset:0;width:100%;height:100%;object-fit:cover;z-index:-1;opacity:.45;pointer-events:none";
+  document.body.append(e);
+}
+function wallSettings(m){
+  const box = document.createElement("section");
+  box.innerHTML = `<h3>Wallpaper</h3><div class="row"><button>Choose an image or GIF</button><button>Paste a link (GIF or MP4)</button><button>Remove</button></div>`;
+  const [a,b,c] = box.querySelectorAll("button"), set = v => { put("wall", v); wallpaper(); };
+  a.onclick = () => pickImage(1600, img => set({img}));
+  b.onclick = () => { const url = prompt("Direct link starting with https:// and ending in .gif or .mp4"); if(url?.startsWith("https://")) set({url: url.trim()}); };
+  c.onclick = () => set(null);
+  box.insertAdjacentHTML("beforeend", `<h3>Icon size</h3><input type="range" min="20" max="64" value="${+get("iconSize", 34)}" aria-label="Icon size">`);
+  box.querySelector("input[type=range]").oninput = e => { e.stopPropagation(); put("iconSize", +e.target.value); iconSize(); };
+  box.insertAdjacentHTML("beforeend", `<h3>Heading style</h3><div></div>`);
+  styleForm(box.lastElementChild, get("titleStyle", {}), v => { put("titleStyle", v); titleStyle(); });
+  m.append(box);
 }
 const src = id => { const d = id && get(id); return typeof d === "string" && /^data:image\/[a-z]+;base64,[A-Za-z0-9+/=]+$/.test(d) ? d : ""; };
 
@@ -123,25 +243,224 @@ $("#main").addEventListener("click", () => document.body.classList.remove("open"
 
 function nav(){
   const [v, id] = location.hash.slice(1).split("/");
-  const link = (h, label, icon) => `<a href="#${h}" class="${(v||"profile") === h.split("/")[0] && (!h.includes("/") || id === h.split("/")[1]) ? "on" : ""}">${icon}<span>${esc(label)}</span></a>`;
-  $("#side").innerHTML = link("profile","Profile","<span class=th>✨</span>") +
-    link("wrapped","Wrapped","<span class=th>📊</span>") + link("archive","Archive","<span class=th>🗂️</span>") +
-    link("settings","Settings","<span class=th>🎨</span>") + "<small>My tabs</small>" +
-    pages().filter(p => !p.parent).map(p => link("page/" + p.id, p.name, thumb(p))).join("") +
+  const link = (h, label, icon) => `<a href="#${h}" class="${(v||"today") === h.split("/")[0] && (!h.includes("/") || id === h.split("/")[1]) ? "on" : ""}">${icon}<span>${esc(label)}</span></a>`;
+  const tabs = g => pages().filter(p => !p.parent && (p.group || "other") === g).map(p => link("page/" + p.id, p.name, thumb(p))).join("");
+  const icon = i => `<span class="th">${i}</span>`;
+  $("#side").innerHTML = link("today","Today",icon("☀️")) + link("profile","Profile and goals",icon("✨")) +
+    "<small>My work</small>" + link("wrapped","Wrapped",icon("📊")) + tabs("work") +
+    "<small>My dreams</small>" + link("vision","Vision board",icon("🖼️")) + tabs("dreams") +
+    (tabs("care") ? "<small>Self care</small>" + tabs("care") : "") +
+    (tabs("other") ? "<small>My tabs</small>" + tabs("other") : "") +
+    "<small>My space</small>" + link("archive","Archive",icon("🗂️")) + link("todo","Tasks",icon("✅")) + link("gallery","Gallery",icon("📷")) + link("library","Library",icon("📚")) + link("settings","Settings",icon("🎨")) +
     `<button id="newtab">+ New tab</button><small id="sync">${esc(syncState)}</small>`;
-  $("#newtab").onclick = () => { const n = prompt("Tab name"); if(n?.trim()) go("page/" + addPage(n.trim()).id); };
+  $("#newtab").onclick = () => { const n = prompt("Tab name"); if(!n?.trim()) return;
+    menu("Which section?", GROUPS.map(([l,g]) => [l, () => { const p = addPage(n.trim());
+      savePages(pages().map(x => x.id === p.id ? {...x, group: g} : x)); go("page/" + p.id); }])); };
 }
+const GROUPS = [["My work","work"],["My dreams","dreams"],["Self care","care"],["My tabs","other"]];
 
 function render(){
   if(!store) return;
   applyTheme(); nav();
   const [v, a] = location.hash.slice(1).split("/");
   const m = $("#main"); m.onclick = m.oninput = m.onchange = m.onkeydown = null;
-  ({page: pageView, wrapped: wrappedView, archive: archiveView, settings: settingsView}[v] || profileView)(m, a);
+  ({page: pageView, wrapped: wrappedView, archive: archiveView, settings: settingsView, vision: visionView, today: todayView, todo: todoView, library: libraryView, gallery: galleryView, profile: profileView}[v] || todayView)(m, a);
+  if(v === "settings") wallSettings(m);
+  wallpaper();
+  iconSize();
+  titleStyle();
+}
+
+/* ---------- vision board ---------- */
+function visionView(m){
+  const list = get("visions", []), done = list.filter(v => v.done).length;
+  const p = get("profile", {});
+  const set = fn => put("visions", fn(get("visions", [])));
+  m.innerHTML = `<header class="vhead" style="${src(p.visionBanner) ? `background-image:linear-gradient(0deg,#000a,#0001),url(${src(p.visionBanner)})` : ""}">
+      <div><h1>My vision</h1><p>What I am building, one picture at a time.</p></div>
+      <div class="row"><span>${done} achieved out of ${list.length}</span><button data-a="cover">Change cover</button><button data-a="add">Add a dream</button></div></header>
+    ${list.length ? "" : `<p class="mute">Your board is empty. Add a first dream, then its photo.</p>`}
+    <div class="board">${list.map(v => `<article class="dream${v.done ? " done" : ""}" data-v="${v.id}">
+      <button class="pic" data-a="img" style="${src(v.img) ? `background-image:url(${src(v.img)})` : ""}" aria-label="Choose a photo">${src(v.img) ? "" : "Add a photo"}</button>
+      <input data-f="title" value="${esc(v.title)}" placeholder="My dream" aria-label="Dream">
+      <input data-f="next" value="${esc(v.next)}" placeholder="Next step" aria-label="Next step">
+      <div class="row"><label class="grow"><input type="checkbox" ${v.done ? "checked" : ""}> Achieved</label><button data-a="del" aria-label="Delete">✕</button></div></article>`).join("")}</div>`;
+  m.oninput = e => { const t = e.target, card = t.closest("[data-v]"); if(!card) return;
+    const patch = t.type === "checkbox" ? {done: t.checked} : {[t.dataset.f]: t.value};
+    set(all => all.map(v => v.id === card.dataset.v ? {...v, ...patch} : v));
+    if(t.type === "checkbox") render(); };
+  m.onclick = e => { const b = e.target.closest("button"); if(!b) return; const a = b.dataset.a, id = b.closest("[data-v]")?.dataset.v;
+    if(a === "add"){ set(all => [...all, {id: uid(), title: "", next: "", img: null, done: false}]); render(); }
+    else if(a === "cover") pickImage(1400, img => { put("profile", {...get("profile",{}), visionBanner: img}); render(); });
+    else if(a === "img") pickImage(900, img => { set(all => all.map(v => v.id === id ? {...v, img} : v)); render(); });
+    else if(a === "del" && confirm("Delete this dream?")){ set(all => all.filter(v => v.id !== id)); render(); }
+  };
+}
+
+/* ---------- today, to-do, timer ---------- */
+const tasks = () => get("tasks", []);
+const addTask = () => { put("tasks", [{id: uid(), title: "", text: "", date: now().toISOString()}, ...tasks()]); go("todo"); };
+const dur = ms => { const s = Math.floor(ms / 1000); return [s / 3600, s / 60 % 60, s % 60].map(n => String(Math.floor(n)).padStart(2, "0")).join(":"); };
+const elapsed = r => r ? r.acc + (r.start ? Date.now() - r.start : 0) : 0;
+let tick;
+function todayView(m){
+  m.oninput = m.onchange = null;
+  const d = new Date(), banner = src(get("todayBanner")), run = get("run", null), log = get("sessions", []);
+  const totals = {}; log.forEach(x => totals[x.task] = (totals[x.task] || 0) + x.ms);
+  m.innerHTML = `<header class="vhead" style="min-height:260px;justify-content:center;text-align:center;flex-direction:column;align-items:center;${banner ? `background-image:linear-gradient(#0003,#0006),url(${banner})` : ""}">
+      <h1>${esc(d.toLocaleDateString("en-GB", {weekday: "long", day: "numeric", month: "long"}))}</h1>
+      <div class="row"><button data-a="task">+ Add a task</button><button data-a="banner">Add a banner</button></div></header>
+    <h3>Instants <button data-a="shot" aria-label="Add a photo">+</button></h3>${shotGrid(instants().filter(i => i.date === day()))}
+    <h3>Timer</h3><div class="card"><input id="task" placeholder="What are you working on?" value="${esc(run?.task)}" ${run ? "disabled" : ""}>
+      <p id="clock" style="font-size:44px;text-align:center;margin:8px">${dur(elapsed(run))}</p>
+      <div class="row"><button data-a="start">${run?.start ? "Pause" : run ? "Resume" : "Start"}</button><button data-a="end" ${run ? "" : "disabled"}>End</button></div></div>
+    <h3>Total time per task</h3>${Object.entries(totals).map(([k,ms]) => `<div class="row card"><span class="grow">${esc(k)} · ${log.filter(x => x.task === k).length} session(s)</span><b>${dur(ms)}</b></div>`).join("") || `<p class="mute">No sessions yet.</p>`}`;
+  clearInterval(tick);
+  if(run?.start) tick = setInterval(() => { const c = $("#clock"), r = get("run", null); if(c && r) c.textContent = dur(elapsed(r)); else clearInterval(tick); }, 500);
+  m.onclick = e => { const a = e.target.closest("button")?.dataset.a; if(!a) return; const r = get("run", null);
+    if(a === "task") return addTask();
+    if(a === "shot") return addInstant();
+    if(a === "delshot") return delInstant(e);
+    if(a === "banner") return pickImage(1600, img => { put("todayBanner", img); render(); });
+    if(a === "start") put("run", r?.start ? {...r, acc: elapsed(r), start: null} : {task: r?.task || $("#task").value.trim() || "Untitled", acc: r?.acc || 0, start: Date.now()});
+    if(a === "end" && r){ put("sessions", [...get("sessions", []), {task: r.task, ms: elapsed(r), date: now().toISOString()}]); put("run", null); }
+    render(); };
+}
+function todoView(m){
+  m.onchange = null;
+  const notes = get("todoMode", "notes") === "notes", colors = ["#fff3a3","#ffd6e7","#d5ecff","#dcf5d0"];
+  m.innerHTML = `<h1>Tasks</h1><div class="row"><button data-a="add">+ Add a task</button><button data-a="mode">${notes ? "Show titles" : "Show sticky notes"}</button></div>
+    <div style="display:grid;gap:14px;margin-top:16px;grid-template-columns:${notes ? "repeat(auto-fill,minmax(160px,1fr))" : "1fr"}">${tasks().map((t,i) => `<article data-t="${t.id}" style="background:${colors[i % 4]};color:#221c24;border-radius:10px;padding:10px;box-shadow:0 4px 12px #0002">
+      <input data-f="title" value="${esc(t.title)}" placeholder="Title" style="width:100%;border:0;background:transparent;color:inherit;font-weight:700">
+      ${notes ? `<textarea data-f="text" rows="5" placeholder="Write…" style="width:100%;border:0;background:transparent;color:inherit">${esc(t.text)}</textarea>` : ""}
+      <div class="row"><small class="grow">${esc(new Date(t.date).toLocaleDateString("en-GB"))}</small><button data-a="del" aria-label="Delete">✕</button></div></article>`).join("")}</div>`;
+  m.oninput = e => { const id = e.target.closest("[data-t]")?.dataset.t, f = e.target.dataset.f; if(id && f) put("tasks", tasks().map(t => t.id === id ? {...t, [f]: e.target.value} : t)); };
+  m.onclick = e => { const b = e.target.closest("button"); if(!b) return; const a = b.dataset.a;
+    if(a === "add") return addTask();
+    if(a === "mode") put("todoMode", notes ? "titles" : "notes");
+    if(a === "del"){ if(!confirm("Delete this task?")) return; put("tasks", tasks().filter(t => t.id !== b.closest("[data-t]").dataset.t)); }
+    render(); };
+}
+
+/* ---------- instants + gallery ---------- */
+document.documentElement.lang = "en";
+const day = () => ym(now()) + "-" + pad(now().getDate());
+const instants = () => get("instants", []);
+const media = i => { const d = get(i.media); if(!/^data:(image|video)\/[\w.+-]+;base64,[A-Za-z0-9+/=]+$/.test(d || "")) return "";
+  return `<figure data-n="${i.id}" style="margin:0">${d.startsWith("data:video") ? `<video src="${d}" controls playsinline` : `<img src="${d}" alt=""`} style="width:100%;aspect-ratio:1;object-fit:cover;border-radius:12px"><button data-a="delshot" aria-label="Delete">✕</button></figure>`; };
+const shotGrid = list => `<div style="display:grid;gap:12px;grid-template-columns:repeat(auto-fill,minmax(150px,1fr))">${list.map(media).join("")}</div>`;
+function addInstant(){
+  const i = document.createElement("input"); i.type = "file"; i.accept = "image/*";
+  i.onchange = () => { const f = i.files[0]; if(!f) return;
+    const keep = data => { const id = "img:" + uid(); put(id, data); put("instants", [...instants(), {id: uid(), media: id, date: day()}]); render(); };
+    const read = () => { const r = new FileReader(); r.onload = () => keep(r.result); r.readAsDataURL(f); };
+    if(!f.type.startsWith("image/")) return alert("Photos only. Videos are not allowed.");
+    if(f.type === "image/gif") return f.size > 6e6 ? alert("GIF too large (6 MB max).") : read();
+    const img = new Image(), url = URL.createObjectURL(f);
+    img.onload = () => { URL.revokeObjectURL(url); const k = Math.min(1, 1200 / Math.max(img.width, img.height)), c = document.createElement("canvas");
+      c.width = img.width * k; c.height = img.height * k; c.getContext("2d").drawImage(img, 0, 0, c.width, c.height); keep(c.toDataURL("image/jpeg", .8)); };
+    img.onerror = () => alert("That file could not be read."); img.src = url; };
+  i.click();
+}
+function delInstant(e){
+  const id = e.target.closest("[data-n]")?.dataset.n; if(!id || !confirm("Delete this instant?")) return;
+  const hit = instants().find(i => i.id === id); if(hit) put(hit.media, null);
+  put("instants", instants().filter(i => i.id !== id)); render();
+}
+let galYear = "";
+function galleryView(m){
+  m.oninput = m.onchange = null;
+  const past = instants().filter(i => i.date < day()), years = [...new Set([String(now().getFullYear()), ...past.map(i => i.date.slice(0, 4))])].sort().reverse();
+  const mine = past.filter(i => i.date.startsWith(galYear)).sort((a,b) => b.date.localeCompare(a.date));
+  m.innerHTML = galYear ? `<button data-a="back">← Gallery</button><h1>${galYear}</h1>${[...new Set(mine.map(i => i.date))].map(d => `<h3>${new Date(d + "T12:00").toLocaleDateString("en-GB", {day: "numeric", month: "long"})}</h3>${shotGrid(mine.filter(i => i.date === d))}`).join("") || `<p class="mute">Nothing here yet. Today’s instants arrive tomorrow.</p>`}`
+    : `<h1>Gallery</h1><div class="row" style="flex-wrap:wrap">${years.map(y => `<button class="card" data-y="${y}" style="font-size:22px">📁 ${y} · ${past.filter(i => i.date.startsWith(y)).length}</button>`).join("")}</div>`;
+  m.onclick = e => { const b = e.target.closest("button"); if(!b) return;
+    if(b.dataset.a === "delshot") return delInstant(e);
+    galYear = b.dataset.y || ""; render(); };
+}
+
+/* ---------- library ---------- */
+const cats = () => get("cats", []), items = () => get("items", []).map(i => ({...i, status: OLD[i.status] || i.status, format: OLD[i.format] || i.format}));
+const OLD = {"Pas commencé":"Not started","En cours":"In progress","Terminé":"Done","Physique":"Physical","Numérique":"Digital"};
+const STATUS = ["Not started","In progress","Done"];
+const filt = {};
+let libYear = "";
+const yr = v => String(v || "").slice(0, 4);
+const inYear = i => !libYear || yr(i.added) === libYear || yr(i.doneDate) === libYear || (libYear === String(now().getFullYear()) && i.status !== STATUS[2]);
+const yearBar = () => { const ys = [...new Set([String(now().getFullYear()), "2026", ...items().flatMap(i => [yr(i.added), yr(i.doneDate)])].filter(Boolean))].sort();
+  return `<div class="row" style="flex-wrap:wrap">${["", ...ys].map(y => `<button data-y="${y}" class="${libYear === y ? "pri" : ""}">${y || "All"}</button>`).join("")}</div>`; };
+const bg = id => src(id) ? `background-image:url(${src(id)});background-size:cover;background-position:center;` : "";
+function libraryView(m, cid){
+  if(!document.getElementById("libcss")) document.head.insertAdjacentHTML("beforeend", `<style id="libcss">main:has(.lib){max-width:none}
+    .lgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:18px;margin-top:16px}
+    .tile{aspect-ratio:3/4;border:0;border-radius:12px;background-color:#8882;color:inherit;display:flex;align-items:flex-end;padding:0;overflow:hidden}.tile span{background:#fffd;color:#221c24;width:100%;padding:6px}
+    .shelf{display:flex;flex-wrap:wrap;align-items:flex-end;column-gap:3px;row-gap:22px;padding:18px 12px 12px;border-radius:12px;min-height:60vh;align-content:flex-start;background-color:transparent;border:1px solid #8884;margin-top:14px}
+    .spine{writing-mode:vertical-rl;width:38px;height:170px;border:0;border-radius:3px;padding:8px 4px;overflow:hidden;color:#fff;font-size:13px;box-shadow:inset -5px 0 8px #0005,0 9px 0 var(--wood)}
+    .deco{height:90px;width:70px;border:0;background:center bottom/contain no-repeat;box-shadow:0 9px 0 var(--wood)}
+    .lamp{background:radial-gradient(ellipse at top,#ffd98a66,transparent 70%);text-align:center;padding:16px}</style>`);
+  m.oninput = m.onchange = null;
+  const c = cats().find(x => x.id === cid);
+  const saveCat = patch => { put("cats", cats().map(x => x.id === c.id ? {...x, ...patch} : x)); render(); };
+  if(!c){
+    m.innerHTML = `<div class="lib"><h1>My Library ${libYear}</h1>${yearBar()}<button data-a="cat">+ Add a category</button>
+      <div class="lgrid">${cats().map(x => `<button class="tile" data-c="${x.id}" style="${bg(x.cover)}"><span>${esc(x.name)} · ${items().filter(i => i.cat === x.id && inYear(i)).length}</span></button>`).join("")}</div></div>`;
+    m.onclick = e => { const b = e.target.closest("button"); if(!b) return;
+      if("y" in b.dataset){ libYear = b.dataset.y; return render(); }
+      if(b.dataset.c) return go("library/" + b.dataset.c);
+      const name = prompt("Category name (Books, Films, Podcasts…)"); if(!name?.trim()) return;
+      put("cats", [...cats(), {id: uid(), name: name.trim(), view: confirm("OK = shelf\nCancel = list of titles") ? "shelf" : "titles"}]); render(); };
+    return;
+  }
+  const f = filt[c.id] ||= {}, all = items().filter(i => i.cat === c.id);
+  const list = all.filter(i => inYear(i) && ["genre","author","format","status"].every(k => !f[k] || i[k] === f[k]) && (!f.rate || +i.rate >= +f.rate) && (!f.fav || i.fav));
+  const opts = (k, label, values) => `<select data-k="${k}" aria-label="${label}"><option value="">${label}</option>${values.map(v => `<option ${f[k] === String(v) ? "selected" : ""}>${esc(v)}</option>`).join("")}</select>`;
+  const uniq = k => [...new Set(all.map(i => i[k]).filter(Boolean))];
+  const shelf = c.view === "shelf", wood = hex(c.wood) || "#8a5a3b";
+  m.innerHTML = `<div class="lib"><div class="row"><button data-a="back">← Library</button><h1 class="grow">${esc(c.name)} ${libYear}</h1></div>${yearBar()}
+    <div class="row" style="flex-wrap:wrap"><button data-a="item">+ Add</button><button data-a="view">${shelf ? "View titles" : "View shelf"}</button><button data-a="cover">Cover</button>
+      ${shelf ? `<label>Shelf <input type="color" data-k="wood" value="${wood}"></label><button data-a="tex">Texture</button><button data-a="deco">+ Decoration</button>` : ""}</div>
+    <div class="row" style="flex-wrap:wrap">${opts("genre","Genre",uniq("genre"))}${opts("author","Author",uniq("author"))}${opts("format","Format",["Physical","Digital"])}${opts("status","Status",STATUS)}${opts("rate","Min. rating",[1,2,3,4,5])}<label><input type="checkbox" data-k="fav" ${f.fav ? "checked" : ""}> Favourites</label></div>
+    ${shelf ? `<div class="shelf" style="--wood:${wood};${bg(c.tex)}">${list.map((i,n) => `<button class="spine" data-i="${i.id}" style="background:hsl(${(n * 67) % 360} 35% 35%);${bg(i.cover)}text-shadow:0 0 4px #000">${i.fav ? "★ " : ""}${esc(i.title)}</button>`).join("")}${(c.deco || []).map((d,n) => `<button class="deco" data-d="${n}" style="background-image:url(${src(d)})" aria-label="Decoration"></button>`).join("")}</div>`
+    : list.map(i => `<button class="card row" data-i="${i.id}" style="width:100%;text-align:left"><span class="grow">${i.fav ? "★ " : ""}${esc(i.title)}</span><small>${esc(i.author)} · ${i.rate || "–"}/5${i.added ? " · added " + new Date(i.added).toLocaleDateString("en-GB") : ""}</small></button>`).join("")}</div>`;
+  m.onchange = e => { const t = e.target, k = t.dataset.k; if(!k) return; if(k === "wood") return saveCat({wood: t.value}); f[k] = t.type === "checkbox" ? t.checked : t.value; render(); };
+  m.onclick = e => { const b = e.target.closest("button"); if(!b) return; const a = b.dataset.a;
+    if("y" in b.dataset){ libYear = b.dataset.y; return render(); }
+    if(b.dataset.i) return itemDialog(b.dataset.i);
+    if(b.dataset.d) return confirm("Remove this decoration?") && saveCat({deco: c.deco.filter((_,n) => n !== +b.dataset.d)});
+    if(a === "back") go("library");
+    if(a === "view") saveCat({view: shelf ? "titles" : "shelf"});
+    if(a === "cover") pickImage(700, cover => saveCat({cover}));
+    if(a === "tex") pickImage(1400, tex => saveCat({tex}));
+    if(a === "deco") pickImage(300, d => saveCat({deco: [...(c.deco || []), d]}));
+    if(a === "item"){ const title = prompt("Title"); if(!title?.trim()) return; const id = uid(); put("items", [...items(), {id, cat: c.id, title: title.trim(), added: now().toISOString().slice(0, 10)}]); render(); itemDialog(id); } };
+}
+function itemDialog(id){
+  const d = document.createElement("dialog"); d.style.cssText = "width:min(640px,94vw)";
+  const it = () => items().find(i => i.id === id), set = patch => put("items", items().map(i => i.id === id ? {...i, ...patch} : i));
+  const draw = () => { const i = it(), pct = +i.total ? Math.min(100, Math.round(100 * (+i.at || 0) / +i.total)) : 0;
+    const field = (k,l,type="text") => `<p><label>${l}<br><input data-k="${k}" type="${type}" value="${esc(i[k])}" style="width:100%"></label></p>`;
+    const area = (k,l) => `<p><label>${l}<br><textarea data-k="${k}" rows="3" style="width:100%">${esc(i[k])}</textarea></label></p>`;
+    const pick = (k,l,v) => `<p><label>${l} <select data-k="${k}">${v.map(x => `<option ${String(i[k] || v[0]) === String(x) ? "selected" : ""}>${x}</option>`).join("")}</select></label></p>`;
+    d.innerHTML = `<div class="${theme().mode === "dark" ? "lamp" : ""}" style="text-align:center">${src(i.cover) ? `<img src="${src(i.cover)}" alt="" style="max-height:220px;max-width:100%">` : ""}<br><button data-a="cover">Cover image</button> <button data-a="fav">${i.fav ? "★ Favourite" : "☆ Add to favourites"}</button></div>
+      ${field("title","Title")}${field("author","Author / creator")}${field("genre","Genre")}${field("link","Link (video, podcast, website)","url")}${i.link ? linkView({url: i.link, mode: "card"}) : ""}
+      ${pick("format","Format",["Physical","Digital"])}${pick("status","Status",STATUS)}${pick("rate","Rating out of 5",["–",1,2,3,4,5])}
+      ${field("added","Date added","date")}${field("start","Start date","date")}${field("doneDate","Finish date","date")}${field("total","Length (pages or minutes)","number")}${field("at","Where I am up to","number")}
+      <progress max="100" value="${pct}" style="width:100%"></progress><small>${pct}% done · ${100 - pct}% left</small>
+      ${area("summary","Summary")}${area("liked","What I liked")}${area("disliked","What I disliked")}${area("opinion","My opinion and reflections")}
+      <button data-a="ok">Done</button> <button data-a="del">Delete</button>`; };
+  d.oninput = e => { const k = e.target.dataset.k; if(k) set({[k]: e.target.value}); };
+  d.onchange = e => { const k = e.target.dataset.k; if(k === "status" && e.target.value === STATUS[2]) if(!it().doneDate) set({doneDate: now().toISOString().slice(0, 10)}); if(["status","total","at","link"].includes(k)) draw(); };
+  d.onclick = e => { const a = e.target.dataset.a;
+    if(a === "ok") d.close();
+    if(a === "fav"){ set({fav: !it().fav}); draw(); }
+    if(a === "cover") pickImage(600, cover => { set({cover}); draw(); });
+    if(a === "del" && confirm("Delete ?")){ put("items", items().filter(i => i.id !== id)); d.close(); } };
+  d.onclose = () => { d.remove(); render(); };
+  draw(); document.body.append(d); d.showModal();
 }
 
 /* ---------- block editor ---------- */
-const TYPES = [["Text","p"],["Heading","h"],["• Bullet point","bullet"],["☐ Checkbox","check"],["❝ Quote","quote"],["— Divider","divider"],["▦ Table","table"],["📄 Subpage","page"]];
+const TYPES = [["Text","p"],["Heading","h"],["• Bullet point","bullet"],["☐ Checkbox","check"],["❝ Quote","quote"],["— Divider","divider"],["▦ Table","table"],["📄 Subpage","page"],["🖼️ Image or GIF","media"],["🔗 Video, music or link","embed"]];
 function pageView(m, pid){
   const page = pages().find(p => p.id === pid);
   if(!page) return go("profile");
@@ -149,7 +468,7 @@ function pageView(m, pid){
   const save = () => put("page:" + pid, blocks);
   const trail = []; for(let p = page; p?.parent;){ p = pages().find(x => x.id === p.parent); if(p) trail.unshift(p); }
   m.innerHTML = `<div class="crumb">${trail.map(p=>`<a href="#page/${p.id}">${esc(p.name)}</a> / `).join("")}</div>
-    <div class="row"><button id="icon" title="Change thumbnail">${thumb(page,"🖼️")}</button><input id="title" class="grow" value="${esc(page.name)}" style="font:600 24px Georgia,serif"><button id="del">Delete</button></div>
+    <div class="row"><button id="icon" title="Change thumbnail">${thumb(page,"🖼️")}</button><input id="title" class="grow" value="${esc(page.name)}" style="font:600 24px Georgia,serif">${page.parent ? "" : `<select id="group" aria-label="Section">${GROUPS.map(([l,g]) => `<option value="${g}" ${(page.group || "other") === g ? "selected" : ""}>${l}</option>`).join("")}</select>`}<button id="del">Delete</button></div>
     <p class="mute">Type / for commands, or tap + Add block.</p><div id="blocks"></div><button class="pri" id="add">+ Add block</button>`;
   const box = $("#blocks", m);
   const grow = t => { t.style.height = "auto"; t.style.height = t.scrollHeight + "px"; };
@@ -157,26 +476,34 @@ function pageView(m, pid){
     box.innerHTML = blocks.map((b,i) => {
       let body, lead = "";
       if(b.type === "divider") body = "<hr>";
+      else if(b.type === "media") body = `<img src="${src(b.img)}" alt="" style="width:${+b.w || 100}%;border-radius:12px"><label class="row mute">Size <input type="range" min="20" max="100" value="${+b.w || 100}"></label>`;
+      else if(b.type === "embed") body = linkView(b) + `<div><button class="ed">Edit appearance</button></div>`;
       else if(b.type === "page"){ const s = pages().find(p => p.id === b.page); body = s ? `<a class="card row" style="color:inherit;margin:4px 0" href="#page/${s.id}">${thumb(s)} <b>${esc(s.name)}</b></a>` : `<p class="mute">Deleted subpage</p>`; }
       else if(b.type === "table") body = `<div class="scroll"><table>${b.rows.map((r,y)=>`<tr>${r.map((c,x)=>`<td><input data-y="${y}" data-x="${x}" value="${esc(c)}"></td>`).join("")}</tr>`).join("")}</table></div><div class="row"><button data-t="r">+ row</button><button data-t="c">+ column</button><button data-t="-r">− row</button><button data-t="-c">− column</button></div>`;
       else {
         if(b.type === "bullet") lead = `<span style="padding-top:4px">•</span>`;
         if(b.type === "check") lead = `<input type="checkbox" ${b.done ? "checked" : ""}>`;
-        body = `<textarea rows="1" placeholder="Write, or type /">${esc(b.text)}</textarea>`;
+        body = `<textarea rows="1" style="${css(b.s)}" placeholder="Write, or type /">${esc(b.text)}</textarea>`;
       }
-      return `<div class="blk ${b.type} ${b.done ? "done" : ""}" data-i="${i}">${lead}<div class="body">${body}</div><button class="dots" aria-label="Block options">⋯</button></div>`;
+      return `<div class="blk ${b.type} ${b.done ? "done" : ""}" data-i="${i}">${lead}<div class="body">${body}</div>${["page","table","divider","media","embed"].includes(b.type) ? "" : `<button class="aa" aria-label="Text style" title="Bold, italic, colour, font">Aa</button>`}<button class="dots" aria-label="Block options">⋯</button></div>`;
     }).join("");
     box.querySelectorAll("textarea").forEach(grow);
     if(focus != null) box.children[focus]?.querySelector("textarea,td input")?.focus();
   }
   function setType(i, type){
     const b = blocks[i];
+    if(type === "media" || type === "embed"){
+      const add = extra => { const at = b.text ? i + 1 : i; blocks.splice(at, b.text ? 0 : 1, {id: uid(), type, ...extra});
+        if(at === blocks.length - 1) blocks.push({id: uid(), type: "p", text: ""}); save(); draw(); };
+      if(type === "media") return pickImage(900, img => add({img, w: 100}));
+      const url = prompt("Paste the link (https://…)"); if(url?.trim()) add({url: url.trim()}); return;
+    }
     if(type === "page"){
       const n = prompt("Subpage name"); if(!n?.trim()) return;
       const s = addPage(n.trim(), pid);
       blocks[i] = {id: b.id, type, page: s.id};
     } else if(type === "table") blocks[i] = {id: b.id, type, rows: [[b.text || "",""],["",""]]};
-    else blocks[i] = {id: b.id, type, text: b.text || ""};
+    else blocks[i] = {id: b.id, type, text: b.text || "", s: b.s};
     let f = i;
     if(["divider","page","table"].includes(type) && i === blocks.length - 1){ blocks.push({id: uid(), type: "p", text: ""}); if(type !== "table") f = i + 1; }
     save(); draw(f);
@@ -188,6 +515,7 @@ function pageView(m, pid){
   box.oninput = e => {
     const t = e.target, i = idx(t), b = blocks[i];
     if(t.type === "checkbox"){ b.done = t.checked; b.doneAt = t.checked ? now().toISOString() : null; save(); t.closest(".blk").classList.toggle("done", t.checked); return; }
+    if(t.type === "range"){ b.w = +t.value; t.closest(".blk").querySelector("img").style.width = b.w + "%"; return save(); }
     if(t.tagName === "INPUT"){ b.rows[t.dataset.y][t.dataset.x] = t.value; return save(); }
     const short = {"- ":"bullet","[] ":"check","> ":"quote","# ":"h","---":"divider"}[t.value];
     if(short){ b.text = ""; return setType(i, short); }
@@ -202,6 +530,8 @@ function pageView(m, pid){
   };
   box.onclick = e => {
     const btn = e.target.closest("button"); if(!btn) return;
+    if(btn.classList.contains("ed")){ const bl = blocks[btn.closest(".blk").dataset.i]; return linkDialog(bl, () => { save(); draw(); }); }
+    if(btn.classList.contains("aa")){ const bl = blocks[btn.closest(".blk").dataset.i]; return styleDialog(bl.s, v => { bl.s = v; save(); draw(); }); }
     const i = idx(btn), b = blocks[i], op = btn.dataset.t;
     if(op){
       if(op === "r") b.rows.push(b.rows[0].map(() => ""));
@@ -212,16 +542,18 @@ function pageView(m, pid){
     }
     const move = d => { const j = i + d; if(j < 0 || j >= blocks.length) return; [blocks[i], blocks[j]] = [blocks[j], blocks[i]]; save(); draw(); };
     menu("Block", [
-      ...(["page","table","divider"].includes(b.type) ? [] : [["Turn into…", () => commands(i)]]),
+      ...(["page","table","divider","media","embed"].includes(b.type) ? [] : [["Turn into…", () => commands(i)]]),
+      ...(["page","table","divider","media","embed"].includes(b.type) ? [] : [["🎨 Text style…", () => styleDialog(b.s, v => { b.s = v; save(); draw(); })]]),
       ["Add below", () => insert(i+1)], ["Move up", () => move(-1)], ["Move down", () => move(1)],
-      ["Delete", () => { if(b.type === "page" && pages().some(p=>p.id===b.page)){ if(!confirm("Delete this subpage and everything in it?")) return; removePage(b.page); nav(); }
+      ["Delete", () => { if(b.type === "page" && pages().some(p=>p.id===b.page)){ if(!confirm("Delete cette sous-page et tout son contenu ?")) return; removePage(b.page); nav(); }
         blocks.splice(i,1); if(!blocks.length) blocks.push({id:uid(),type:"p",text:""}); save(); draw(); }]
     ]);
   };
   $("#add").onclick = () => { insert(blocks.length); commands(blocks.length - 1); };
   $("#title").oninput = e => { savePages(pages().map(p => p.id === pid ? {...p, name: e.target.value} : p)); nav(); };
+  if($("#group")) $("#group").onchange = e => { savePages(pages().map(p => p.id === pid ? {...p, group: e.target.value} : p)); render(); };
   $("#icon").onclick = () => pickImage(200, id => { savePages(pages().map(p => p.id === pid ? {...p, icon: id} : p)); render(); });
-  $("#del").onclick = () => { if(!confirm("Delete this page and its subpages?")) return; removePage(pid); go(page.parent ? "page/" + page.parent : "profile"); };
+  $("#del").onclick = () => { if(!confirm("Delete cette page et ses sous-pages ?")) return; removePage(pid); go(page.parent ? "page/" + page.parent : "profile"); };
   draw();
 }
 
@@ -237,7 +569,7 @@ function profileView(m){
     <div class="row"><button data-a="banner">Change banner</button><button data-a="avatar">Change photo</button></div>
     <div class="card"><input data-p="name" placeholder="Your name" value="${esc(p.name)}" style="width:100%;font:600 22px Georgia,serif"><textarea data-p="bio" rows="3" placeholder="Bio">${esc(p.bio)}</textarea></div>
     <div class="row">${[Y-1,Y,Y+1].map(y => `<button data-y="${y}" class="${y===goalYear?"pri":""}">${y}</button>`).join("")}</div>
-    <h2>My ${goalYear} objective</h2><textarea id="memo" rows="4" placeholder="The one thing this year is about…">${esc(memo)}</textarea>
+    <h2>My objective ${goalYear}</h2><textarea id="memo" rows="4" placeholder="The one thing this year is about…">${esc(memo)}</textarea>
     <h2>Goals <span class="mute">${mine.filter(g=>g.done).length}/${mine.length} done</span></h2>
     ${mine.map(g => `<div class="card goal row" data-g="${g.id}"><input type="checkbox" ${g.done?"checked":""}><div class="grow">
       <input data-f="text" value="${esc(g.text)}" placeholder="Goal" style="width:100%;font-weight:600">
@@ -258,7 +590,7 @@ function profileView(m){
     else if(a === "banner" || a === "avatar") return pickImage(a === "banner" ? 1400 : 400, id => { put("profile", {...get("profile",{}), [a]: id}); render(); });
     else if(a === "goal") setGoals(all => [...all, {id: uid(), year: goalYear, text: "", next: "", due: "", done: false}]);
     else if(a === "carry") setGoals(all => [...all, ...left.map(g => ({...g, id: uid(), from: g.id, year: goalYear}))]);
-    else if(a === "delgoal"){ if(!confirm("Delete this goal?")) return; setGoals(all => all.filter(g => g.id !== b.closest("[data-g]").dataset.g)); }
+    else if(a === "delgoal"){ if(!confirm("Delete cet objectif ?")) return; setGoals(all => all.filter(g => g.id !== b.closest("[data-g]").dataset.g)); }
     render();
   };
 }
@@ -344,7 +676,7 @@ function rollover(){
     put("archive:" + seen, {pages: pages(), content: Object.fromEntries(pages().map(p => [p.id, blocksOf(p.id)]))});
   if(seen !== now().getFullYear()) put("lastYear", now().getFullYear());
 }
-const plain = b => b.type === "table" ? b.rows.map(r => r.join(" | ")).join("\n") : b.type === "divider" ? "———" : ({bullet:"• ",check:b.done?"☑ ":"☐ ",quote:"❝ "}[b.type] || "") + (b.text || "");
+const plain = b => b.type === "embed" ? b.url : b.type === "table" ? b.rows.map(r => r.join(" | ")).join("\n") : b.type === "divider" ? "———" : ({bullet:"• ",check:b.done?"☑ ":"☐ ",quote:"❝ "}[b.type] || "") + (b.text || "");
 function archiveView(m){
   const ys = years(), goals = get("goals", []);
   const row = (label, fn) => `<tr><td style="padding:6px 10px"><b>${esc(label)}</b></td>${ys.map(y => `<td style="padding:6px 10px">${esc(fn(y))}</td>`).join("")}</tr>`;
@@ -356,7 +688,7 @@ function archiveView(m){
       return `<details class="card"><summary><b>${y}</b></summary><p>${esc(get("memo:"+y, "No objective written")).replace(/\n/g,"<br>")}</p>
       ${goals.filter(g=>g.year===y).map(g=>`<div>${g.done?"☑":"☐"} ${esc(g.text)}</div>`).join("")}${memos(keysFor(y))}
       ${a ? `<h3>Pages as they were</h3>${a.pages.map(p=>`<details><summary>${esc(p.name)}</summary><div style="white-space:pre-wrap">${esc((a.content[p.id]||[]).map(plain).join("\n"))}</div></details>`).join("")}` : ""}
-      <button data-y="${y}">Open ${y} recap</button></details>`; }).join("");
+      <button data-y="${y}">Open recap ${y}</button></details>`; }).join("");
   m.onclick = e => { const y = e.target.dataset?.y; if(y){ sel = {...sel, mode: "year", year: +y}; go("wrapped"); } };
 }
 
@@ -368,7 +700,7 @@ function settingsView(m){
     <label class="mute">Brightness <input type="range" id="light" min="20" max="80" value="45" style="width:100%"></label>
     <div class="row"><input id="hex" class="grow" value="${esc(t.accent)}" maxlength="7" placeholder="#a83279"><button class="pri" id="apply">Apply code</button></div></div>
     <div class="card"><h3>Backup</h3><div class="row"><button id="exp">Download backup</button><button id="imp">Restore backup</button></div></div>
-    <div class="card"><h3>Account</h3>${user ? `<p>${esc(user.email)}</p><button id="out">Log out</button>` : `<p class="mute">Not logged in. Data stays on this device only.</p><button id="connect">Connect account</button>`}</div>`;
+    <div class="card"><h3>Account</h3>${user ? `<p>${esc(user.email)}</p><button id="out">Log out</button>` : `<p class="mute">Not logged in. Data stays on this device.</p><button id="connect">Connect account</button>`}</div>`;
   const c = $("#wheel"), x = c.getContext("2d");
   const drawWheel = () => {
     x.clearRect(0,0,220,220);
